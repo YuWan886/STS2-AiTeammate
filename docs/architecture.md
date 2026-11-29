@@ -46,9 +46,11 @@ mods/AiTeammate/
 
 `HarmonyPatchAllTypeLoadGuard`（loader 侧）给 `HarmonyMethodExtensions.GetFromType` 装 finalizer，把 `TypeLoadException` 降级成“跳过该 patch 类 + 告警”，避免某个版本缺 API 时整个 `PatchAll` 失败。content 侧仍走 `SafePatchInstaller`。
 
-版本常量由 `AiTeammate.csproj` 按 `EffectiveVariantTarget` 注入：`STS2_API_0_111_OR_LATER`（除 0.107.1 以外全部）、`STS2_API_0_113_OR_LATER`（>= 0.113.0）。**业务代码不许用 `#if`**，版本差异全部收敛在 `AiTeammateCode/Compat/`（`isModded` 也在 `Compat/GameCompat.cs`）。唯一的例外是 `UI/LobbyAiCharacterPanel.cs` 里 `ICharacterSelectButtonDelegate.SelectCharacter` 的签名——接口本身在 0.113 变了。
+版本常量由 `AiTeammate.csproj` 按 `EffectiveVariantTarget` 注入：`STS2_API_0_111_OR_LATER`（除 0.107.1 以外全部）、`STS2_API_0_113_OR_LATER`（>= 0.113.0）、`STS2_API_0_114_OR_LATER`（>= 0.114.0）。**业务代码不许用 `#if`**，版本差异全部收敛在 `AiTeammateCode/Compat/`（`isModded` 也在 `Compat/GameCompat.cs`）。唯一的例外是 `UI/LobbyAiCharacterPanel.cs` 里 `ICharacterSelectButtonDelegate.SelectCharacter` 的签名——接口本身在 0.113 变了。
 
 0.113.1 beta 新增 `GameMode.Dread` / `Blitz` 和它们的 lobby 界面（`NDreadScreen` / `NBlitzScreen`）：这些类型按**类型名/反射**匹配（`AutoLobbyAiPatch`、`LobbyAiCharacterPatch`、`AgentMenuSupport.TryFillNewModeLobby`），所以同一份代码仍能对更老的快照编译。0.113 的 shim 在 `Compat/GameCompat.cs`（`GameMode.Custom` 移除、`Player` 版 `StartNewSingleplayerRun`、`OnTryPurchaseUnsynchronized`、`TryUndoReadyToEndTurn`、`IsCustom` lobby 标志、`SmithCount` 移除、`PlayerChanged` 参数个数、拆分的大厅进阶上限、`FastHost` 的 `isCustom`）。
+
+0.114 把宝箱共享遗物改成**分轮投票**（Blitz 一局两轮）：投票动作带上 `roundIndex`，过期轮次的票被丢弃、未来轮次的票先缓冲。AI 没有手牌界面，第二轮没人投票会让宝箱永远卡住——所以 `Compat/TreasureRelicRoundVotePatch.cs`（只在 ≥0.114.0 的变体里编译）挂在 `NHandImageCollection.AfterNewRelicPickingRoundStarted` 上重新走一遍决策；`GameCompat.CreatePickRelicAction` / `CurrentRelicPickRound` 负责把轮次参数藏起来，老变体照旧用两参构造。
 
 ## 3. AiTeammateManager
 

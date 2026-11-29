@@ -2485,10 +2485,42 @@ public static class TreasureRoomRelicAutoPickPatch
     private static int DecisionDeadlineMs => DecisionService.OutOfCombatTimeoutMs;
 
     [HarmonyPostfix]
-    public static void AfterInitializeRelics()
+    public static void AfterInitializeRelics() => TryVote("宝箱打开");
+
+    /// <summary>
+    /// 0.114+ — a Blitz chest is picked over two voting rounds. The first vote is cast when the relic
+    /// collection is initialized (above); every following round clears all votes and waits for a fresh
+    /// one, and the AI has no hand to click with, so the chest would hang forever on its missing vote.
+    ///
+    /// The round-start hook is NOT safe to vote from directly: with a one-player chest the award
+    /// animation reaches its tail without ever suspending, so `AfterNewRelicPickingRoundStarted` fires
+    /// *inside* `AwardRelics` — `_currentRound` has not been incremented yet and `OnPicked` is about to
+    /// reset every vote, which silently swallows a vote cast here (实测 2026-11-29: 第一票按 round 0
+    /// 入队，随后被 round++ / 清票废掉，宝箱卡死后 solo 只能点跳过)。所以调用方已经把它延后一帧。
+    /// </summary>
+    internal static void TryVoteNextRound()
+    {
+        try
+        {
+            var sync = RunManager.Instance?.TreasureRoomRelicSynchronizer;
+            // Picking is over (EndRelicVoting nulls the list): nothing left to vote for.
+            if (sync?.CurrentRelics is not { Count: > 0 } relics) return;
+
+            TryVote($"第 {GameCompat.CurrentRelicPickRound(sync) + 1} 轮（剩 {relics.Count} 件）");
+        }
+        catch (Exception ex)
+        {
+            MainFile.Logger.Warn($"[TreasureRelic] 下一轮投票失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>Casts the AI's vote for whatever round is current — the chest opens on round 0.</summary>
+    private static void TryVote(string trigger)
     {
         var manager = AiTeammateManager.Instance;
         if (!manager.IsInitialized || manager.AiPlayer == null) return;
+
+        MainFile.Logger.Info($"[TreasureRelic] {trigger}：开始为 AI 拾取遗物投票");
 
         // The AI player is simulated by the host; clients must not vote on its behalf.
         var run = RunManager.Instance;
@@ -2678,7 +2710,7 @@ public static class TreasureRoomRelicAutoPickPatch
             else
             {
                 // Multiplayer teammate: broadcast the AI's vote so every peer counts it.
-                run.ActionQueueSynchronizer.RequestEnqueue(new PickRelicAction(aiPlayer, index));
+                run.ActionQueueSynchronizer.RequestEnqueue(GameCompat.CreatePickRelicAction(aiPlayer, index, sync));
             }
         }
         catch (Exception ex)

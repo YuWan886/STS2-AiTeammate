@@ -366,4 +366,53 @@ internal static class GameCompat
         submenu.FastHost(gameMode);
 #endif
     }
+
+    // ---- 0.114 shims -------------------------------------------------------------------
+
+    /// <summary>
+    /// 0.114 split the shared treasure-room relic pick into rounds — a Blitz chest rolls two relics per
+    /// player and is picked over two voting rounds — so a vote now carries the round it was cast in.
+    /// A vote for a past round is dropped, a vote for a future one is buffered, and votes for the next
+    /// round are not accepted until that round starts. Older snapshots have exactly one round.
+    /// </summary>
+    public static int CurrentRelicPickRound(TreasureRoomRelicSynchronizer sync)
+    {
+#if STS2_API_0_114_OR_LATER
+        return AccessTools.Field(typeof(TreasureRoomRelicSynchronizer), "_currentRound")?.GetValue(sync) is int round
+            ? round
+            : 0;
+#else
+        _ = sync;
+        return 0;
+#endif
+    }
+
+    /// <summary>
+    /// Builds the AI teammate's treasure-room vote. 0.114 made the round part of the action, and the
+    /// round is what decides whether a peer applies or discards it — a stale index silently voids the
+    /// AI's pick and leaves the chest waiting for a vote that never lands.
+    /// </summary>
+    public static GameAction CreatePickRelicAction(Player aiPlayer, int relicIndex, TreasureRoomRelicSynchronizer sync)
+    {
+#if STS2_API_0_114_OR_LATER
+        return new PickRelicAction(aiPlayer, relicIndex, CurrentRelicPickRound(sync));
+#else
+        _ = sync;
+        return new PickRelicAction(aiPlayer, relicIndex);
+#endif
+    }
+
+    /// <summary>
+    /// Pulls the run snapshot out of whatever <c>RunManager.OnEnded</c> hands back on this build:
+    /// 0.113+ wraps it in <c>PostRunProgressUpdateResult</c> (and returns <c>default</c> when the run
+    /// already ended, so the snapshot can be null), older builds return the <c>SerializableRun</c>.
+    /// </summary>
+    public static SerializableRun? ReviewRunFromEndResult(RunEndResult result)
+    {
+#if STS2_API_0_113_OR_LATER
+        return result.run;
+#else
+        return result;
+#endif
+    }
 }

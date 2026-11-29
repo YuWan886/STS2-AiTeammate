@@ -64,7 +64,8 @@ loader 侧另有 `HarmonyPatchAllTypeLoadGuard`（把 `PatchAll` 的 `TypeLoadEx
 | `MapScreenOpenPatch` | `NMapScreen.Open` | solo：每间房之后地图都会重开，每次重开都要重新选路线。 |
 | `RestSiteBeginPatch` | `RestSiteSynchronizer.BeginRestSite` | 休息处：为 AI 拿选项并决策（solo 走 `SoloRoomAutomation.HandleRestSite`）。 |
 | `RestSiteCompletionSafetyPatch` | `RestSiteSynchronizer.AfterAllRestSitesCompleted`（prefix） | 兜底补完 AI 的休息处槽位：选项路径没找到 AI 的 `PlayerRestSite`（或人类在 AI 决策飞行中先走了）时，`RestSiteRoom.Exit` 会永远等待，游戏卡在黑屏淡出。 |
-| `TreasureRoomRelicAutoPickPatch` | `NTreasureRoomRelicCollection.InitializeRelics` | 宝箱遗物：等本地收藏初始化后再投票（早投会让 `AnimateRelicAwards` 抛 `Sequence contains no matching element`），并经动作队列广播让所有 peer 一起应用。单选直接拿，多选走 `DecisionService.DecideTreasureRelicAsync`（dsh 驱动时是挂起的决策），本地兜底 `TreasureRelicHeuristic`。 |
+| `TreasureRoomRelicAutoPickPatch` | `NTreasureRoomRelicCollection.InitializeRelics` | 宝箱遗物：等本地收藏初始化后再投票（早投会让 `AnimateRelicAwards` 抛 `Sequence contains no matching element`），并经动作队列广播让所有 peer 一起应用。单选直接拿，多选走 `DecisionService.DecideTreasureRelicAsync`（dsh 驱动时是挂起的决策），本地兜底 `TreasureRelicHeuristic`。0.114+ 的宝箱改成**分轮投票**（Blitz 一局两轮）：第一轮由这里发起，之后每轮由 `TreasureRelicRoundVotePatch` 重新触发。 |
+| `TreasureRelicRoundVotePatch` | `NHandImageCollection.AfterNewRelicPickingRoundStarted`（仅 ≥0.114.0 编译） | 0.114 起 Blitz 宝箱要投两轮，每轮结束都会清空所有票；AI 没有手牌界面，少了这一票宝箱会一直等下去。该回调在奖励动画结束、选择重新启用之后触发，正好是安全的再投时机；`GameCompat.CreatePickRelicAction` 负责把 `_currentRound` 带进动作（老版本仍是两参构造）。 |
 | `CardBundleSelectionPatch` | `NChooseABundleSelectionScreen.AfterOverlayShown` | AI 的卡牌包选择。 |
 | `ChooseACardSelectionPatch` | `NChooseACardSelectionScreen.AfterOverlayShown` | 屏幕已出现时的兜底自动选（弃牌、Survivor 效果、事件选牌等）；正常路径在 `CardSelectCmd` 就已经被拦下，不会开屏。 |
 | `CardGridSelectionPatch` | `NCardGridSelectionScreen.AfterOverlayShown` | 同上（网格选牌），并提供 `PickBestForGain` / `PickCardsByHeuristic` 两个排序策略。 |
