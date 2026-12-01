@@ -211,7 +211,7 @@ public class DecisionValidator
             // cannot re-resolve the name onto a same-named twin (the old code stored only the name,
             // which is exactly how "planned the low-HP one, hit the high-HP one" happened).
             Creature? targetEnemy = null;
-            if (state != null)
+            if (state != null && card.TargetType == TargetType.AnyEnemy)
             {
                 if (!string.IsNullOrWhiteSpace(preferredTargetName))
                 {
@@ -302,6 +302,13 @@ public class DecisionValidator
     private static TargetResolution ResolveTargetForCard(CombatState state, Player aiPlayer, CardModel card,
         DecisionAction action)
     {
+        if (card.TargetType == TargetType.AnyPlayer)
+        {
+            var resolved = CombatTargetResolver.ResolvePlayerCard(state, aiPlayer, card, action.Target);
+            action.ResolvedTarget = resolved.Creature;
+            return resolved;
+        }
+
         if (card.TargetType == TargetType.AnyEnemy)
         {
             var resolved = CombatTargetResolver.Resolve(state, aiPlayer, action.Target, TargetScope.Enemy);

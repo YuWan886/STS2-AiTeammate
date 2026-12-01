@@ -878,7 +878,8 @@ internal static class AiPlayerChoiceContextHelper
             && context is GameActionPlayerChoiceContext gameActionContext
             && gameActionContext.Action.OwnerId == player.NetId)
         {
-            RunManager.Instance.ActionQueueSynchronizer.RequestResumeActionAfterPlayerChoice(gameActionContext.Action);
+            if (AiMultiplayer.DrivesCombat)
+                RunManager.Instance.ActionQueueSynchronizer.RequestResumeActionAfterPlayerChoice(gameActionContext.Action);
             await gameActionContext.Action.WaitForActionToResumeExecutingAfterPlayerChoice();
             return;
         }
@@ -974,7 +975,7 @@ public static class AiOwnedActionChoiceEndResumePatch
 
         // Vanilla already resumes when the paused action belongs to the local player (solo climb binds
         // the local player as the AI), and asking twice would repeat the resume request.
-        if (LocalContext.NetId == action.OwnerId) return;
+        if (LocalContext.NetId == action.OwnerId || !AiMultiplayer.DrivesCombat) return;
 
         MainFile.Logger.Info($"[AI] 选牌结束，为 AI 自己的动作请求恢复: action#{action.Id?.ToString() ?? "?"}");
         RunManager.Instance.ActionQueueSynchronizer.RequestResumeActionAfterPlayerChoice(action);

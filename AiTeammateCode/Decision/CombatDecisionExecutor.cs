@@ -62,21 +62,13 @@ public class CombatDecisionExecutor
         if (!combatManager.IsInProgress || combatManager.IsOverOrEnding)
             return false;
 
-        // 0.107.x: SetReadyToBeginEnemyTurn starts the whole player→enemy transition unconditionally
-        // in singleplayer (`allPlayersReady || netType == Singleplayer`) with no "already claimed"
-        // guard, and the game itself enqueues the local player's ReadyToBeginEnemyTurnAction. The
-        // local player is the only player there (and in solo climb it *is* the AI), so an extra call
-        // here starts a second concurrent AfterAllPlayersReadyToBeginEnemyTurn — which is what makes
-        // the game throw "EndPlayerTurnPhaseTwo called while the current side is Enemy!" and
-        // "EndEnemyTurn called while the current side is Player!". Let the game drive it.
-        var netType = RunManager.Instance?.NetService?.Type;
-        if (netType is null or NetGameType.None or NetGameType.Singleplayer or NetGameType.Replay)
+        if (!Compat.AiMultiplayer.IsCombatHost)
             return false;
 
         var state = combatManager.DebugOnlyGetState();
         if (state?.CurrentSide != CombatSide.Player)
             return false;
-        if (!state.Players.Contains(aiPlayer))
+        if (!state.Players.Contains(aiPlayer) || !state.Players.All(combatManager.IsPlayerReadyToEndTurn))
             return false;
 
         // Repeated calls while the ready set is already full would claim the transition again.
@@ -84,7 +76,7 @@ public class CombatDecisionExecutor
             return false;
 
         _signaledReadyToBeginEnemyTurn = true;
-        combatManager.SetReadyToBeginEnemyTurn(aiPlayer);
+        RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new ReadyToBeginEnemyTurnAction(aiPlayer));
         return true;
     }
 
@@ -188,7 +180,7 @@ public class CombatDecisionExecutor
             if (!AiTeammateManager.Instance.ExternalBrainActive
                 && !CombatManager.Instance.IsOverOrEnding)
             {
-                cardsPlayed += await PlayRemainingCards(aiPlayer, state, combat, cardsPlayed);
+                cardsPlayed += await PlayRemainingCards(aiPlayer, state, combat, cardsPlayed, ct);
             }
         }
         catch (OperationCanceledException)
@@ -221,7 +213,7 @@ public class CombatDecisionExecutor
                     // The player→enemy transition is signalled once, after end-of-turn phase one
                     // (see TrySignalReadyToBeginEnemyTurn); signalling here would race the queued
                     // ReadyToBeginEnemyTurnAction.
-                    CombatManager.Instance.SetReadyToEndTurn(aiPlayer, canBackOut: false);
+                    TryEndTurn(aiPlayer);
                 }
                 catch (Exception endEx)
                 {
@@ -243,7 +235,7 @@ public class CombatDecisionExecutor
     {
         var combat = aiPlayer.PlayerCombatState;
         var currentState = CombatManager.Instance.DebugOnlyGetState();
-        if (combat == null)
+        if (combat == null || !Compat.AiMultiplayer.DrivesCombat || CombatManager.Instance.IsPlayerReadyToEndTurn(aiPlayer))
             return;
 
         if (CombatManager.Instance.IsInProgress
@@ -253,7 +245,10 @@ public class CombatDecisionExecutor
             {
                 _log.Log("AI_ACTION", $"结束回合 | 当前能量 {combat.Energy} 辉星 {combat.Stars}");
                 // Transition signal is handled after end-of-turn phase one (TrySignalReadyToBeginEnemyTurn).
-                CombatManager.Instance.SetReadyToEndTurn(aiPlayer, canBackOut: false);
+                if (Compat.AiMultiplayer.IsCombatHost)
+                    RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new EndPlayerTurnAction(aiPlayer, combat.TurnNumber));
+                else
+                    CombatManager.Instance.SetReadyToEndTurn(aiPlayer, canBackOut: false);
             }
             catch (Exception endEx)
             {
@@ -321,7 +316,7 @@ public class CombatDecisionExecutor
                 _log.Log("AI_ACTION", $"协同出牌 [{card.Title ?? card.Id.Entry}] — 等待原因: {waitReason}");
             }
 
-            if (await PlayOneCard(aiPlayer, state, card, target.Creature))
+            if (await PlayOneCard(aiPlayer, state, card, target.Creature, ct))
             {
                 AiTeammateManager.Instance.DirectiveManager.RegisterExecutedAction(aiPlayer, action);
                 played++;
@@ -340,6 +335,9 @@ public class CombatDecisionExecutor
     private TargetResolution ResolvePlannedTarget(CombatState state, Player aiPlayer, CardModel card,
         DecisionAction action)
     {
+        if (card.TargetType == TargetType.AnyPlayer)
+            return CombatTargetResolver.ResolvePlayerCard(state, aiPlayer, card, action.Target, action.ResolvedTarget);
+
         var scope = card.TargetType == TargetType.AnyEnemy ? TargetScope.Enemy
             : card.TargetType == TargetType.AnyAlly ? TargetScope.Ally
             : (TargetScope?)null;
@@ -370,24 +368,45 @@ public class CombatDecisionExecutor
         return resolved;
     }
 
-    private async Task<bool> PlayOneCard(Player aiPlayer, CombatState state, CardModel card, Creature? target)
+    private async Task<bool> PlayOneCard(Player aiPlayer, CombatState state, CardModel card, Creature? target, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         // CardCmd.AutoPlay(null) picks a RANDOM enemy for AnyEnemy (and a random other ally for
         // AnyAlly). A caller that reaches this point without a target has a bug; refusing is always
         // better than silently hitting the wrong creature. 需要目标却没目标：拒绝，绝不随机。
-        if (card.TargetType is TargetType.AnyEnemy or TargetType.AnyAlly && target == null)
+        if (card.TargetType is TargetType.AnyEnemy or TargetType.AnyAlly or TargetType.AnyPlayer && target == null)
         {
             _log.LogError("AI_PLAY", $"拒绝出牌 [{card.Title ?? card.Id.Entry}]: 需要目标但解析为空（拒绝随机目标）");
             return false;
+        }
+
+        _log.LogCardPlay(card.Title ?? card.Id.Entry,
+            target != null ? CombatTargetResolver.Describe(state, target) : null);
+
+        if (Compat.AiMultiplayer.IsCombatHost)
+        {
+            // The normal play action carries the AI owner, card instance and combat target. Resource
+            // spending, card effects, choices and checksums now run at the same queue position everywhere.
+            if (!card.CanPlayTargeting(target)) return false;
+            var action = new PlayCardAction(card, target);
+            RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(action);
+            try
+            {
+                await action.CompletionTask.WaitAsync(ct);
+                // A play rejected during execution can finish its task normally. The game only
+                // creates the choice context once the card has passed validation and paid its cost.
+                return action.Exception == null && action.PlayerChoiceContext != null;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return false; // The game cancelled the queued play (e.g. its target died).
+            }
         }
 
         var cost = PromptTextHelper.ResolveEnergyCost(card);
         var starCost = Math.Max(0, card.GetStarCostWithModifiers());
         var preEnergy = aiPlayer.PlayerCombatState?.Energy ?? 0;
         var preStars = aiPlayer.PlayerCombatState?.Stars ?? 0;
-        _log.LogCardPlay(card.Title ?? card.Id.Entry,
-            target != null ? CombatTargetResolver.Describe(state, target) : null);
-
         // HookPlayerChoiceContext only enqueues/resumes choice hooks when localPlayerId
         // matches the hook action owner. For AI-controlled cards that need a follow-up
         // selection (Burning Pact, True Grit, Survivor, etc.), passing the human local
@@ -531,49 +550,23 @@ public class CombatDecisionExecutor
             $"使用药水 [{PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}]"
             + (target != null ? $" -> {CombatTargetResolver.Describe(state, target)}" : ""));
 
-        // Multiplayer: the host owns the AI's potion action. A follower must not enqueue a second
-        // copy (that used to consume a potion twice, or even the human's potion before the action
-        // owner fix); it just waits for the host's action to replicate and consume the slot.
-        if (Compat.AiMultiplayer.IsFollower)
-        {
-            var before = aiPlayer.Potions?.Count() ?? 0;
-            _log.Log("AI_ACTION", "跟随房主使用药水，等待同步");
-            var consumed = false;
-            for (int i = 0; i < 30; i++)
-            {
-                await Task.Delay(100, ct);
-                var now = aiPlayer.Potions?.Count() ?? 0;
-                if (now < before)
-                {
-                    consumed = true;
-                    break;
-                }
-            }
-            if (!consumed)
-            {
-                // The host's action never replicated (or was cancelled). Reporting success here used
-                // to clear the player's "use a potion on the teammate" directive as fulfilled.
-                _log.Log("AI_ACTION",
-                    $"跟随房主使用药水未生效（3s 内药水槽未变化）: {PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}");
-                return false;
-            }
-            return true;
-        }
-
         try
         {
             var usePotionAction = new UsePotionAction(potion, target, CombatManager.Instance.IsInProgress);
             RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(usePotionAction);
             _log.Log("AI_ACTION", $"药水已入队: {PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}");
             await usePotionAction.CompletionTask.WaitAsync(ct);
+            if (usePotionAction.Exception != null || usePotionAction.PlayerChoiceContext == null)
+                return false;
             _log.Log("AI_ACTION", $"药水执行完成: {PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}");
             return true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _log.Log("AI_ACTION", $"药水执行被取消: {PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}");
-            throw;
+            return false;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _log.LogError("AI_ACTION", $"药水使用失败 [{PromptTextHelper.ResolveLocString(potion.Title, action.PotionName)}]: {ex.Message}");
@@ -581,7 +574,7 @@ public class CombatDecisionExecutor
         }
     }
 
-    private async Task<int> PlayRemainingCards(Player aiPlayer, CombatState state, PlayerCombatState combat, int alreadyPlayed)
+    private async Task<int> PlayRemainingCards(Player aiPlayer, CombatState state, PlayerCombatState combat, int alreadyPlayed, CancellationToken ct)
     {
         int extraPlayed = 0;
         int maxExtra = MaxCardsPerTurn - alreadyPlayed;
@@ -590,9 +583,11 @@ public class CombatDecisionExecutor
             e.IsAlive && e.Monster?.NextMove?.Intents.Any(i =>
                 i.IntentType == IntentType.Attack) == true);
 
-        for (int i = 0; i < maxExtra; i++)
+        var failedCards = new HashSet<CardModel>();
+        while (extraPlayed < maxExtra)
         {
             if (SoloPaused) { PausedMidTurn = true; break; }
+            ct.ThrowIfCancellationRequested();
             if (CombatManager.Instance.IsOverOrEnding) break;
 
             var hand = combat.Hand.Cards.ToList();
@@ -601,7 +596,7 @@ public class CombatDecisionExecutor
             // CanPlay is the gate the hand UI uses (TryManualPlay → CanPlay): it folds in the
             // Unplayable keyword, energy/star cost, hook blocks and card logic. The old keyword +
             // resources filter attempted state-blocked cards and skipped 0-cost hands entirely.
-            var playable = hand.Where(c => c.CanPlay(out _, out _)).ToList();
+            var playable = hand.Where(c => !failedCards.Contains(c) && c.CanPlay(out _, out _)).ToList();
 
             if (playable.Count == 0) break;
 
@@ -612,8 +607,6 @@ public class CombatDecisionExecutor
             if (attacks.Count > 0)
             {
                 bestCard = attacks[0];
-                bestTarget = ResolvePreferredTarget(state, aiPlayer, preferredTargetName);
-                bestTarget ??= state.Enemies.Where(e => e.IsAlive).OrderBy(e => e.CurrentHp).FirstOrDefault();
             }
             else if (enemyAttacking)
             {
@@ -629,9 +622,19 @@ public class CombatDecisionExecutor
 
             if (bestCard == null) break;
 
+            if (bestCard.TargetType == TargetType.AnyEnemy)
+                bestTarget = ResolvePreferredTarget(state, aiPlayer, preferredTargetName)
+                    ?? state.Enemies.Where(e => e.IsAlive).OrderBy(e => e.CurrentHp).FirstOrDefault();
+            else if (bestCard.TargetType == TargetType.AnyPlayer)
+                bestTarget = CombatTargetResolver.ResolvePlayerCard(state, aiPlayer, bestCard, null).Creature;
+            else if (bestCard.TargetType == TargetType.AnyAlly)
+                bestTarget = state.Players.FirstOrDefault(p => p != aiPlayer && p.Creature.IsAlive)?.Creature;
+
             _log.Log("AI_ACTION", $"额外出牌: [{bestCard.Title ?? bestCard.Id.Entry}]");
-            if (await PlayOneCard(aiPlayer, state, bestCard, bestTarget))
+            if (await PlayOneCard(aiPlayer, state, bestCard, bestTarget, ct))
                 extraPlayed++;
+            else
+                failedCards.Add(bestCard);
         }
 
         return extraPlayed;

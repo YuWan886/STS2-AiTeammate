@@ -42,8 +42,8 @@ AI 队友为《杀戮尖塔 2》加入一个由大语言模型操控的玩家—
 
 [h2]支持版本[/h2]
 [list]
-[*]0.107.1（正式版）—— 实机验证
-[*]0.111.0（beta）—— 编译/打包验证
+[*]0.111.1 —— 编译/打包验证
+[*]0.114.0 —— 编译/打包验证
 [/list]
 本模组以[b]多版本 bundle[/b]形式发布：加载器会自动选择匹配当前游戏版本的逻辑。
 
@@ -127,8 +127,8 @@ Adds a player driven by a large language model to Slay the Spire 2. In multiplay
 
 [h2]Supported Versions[/h2]
 [list]
-[*]0.107.1 (stable) — verified in game
-[*]0.111.0 (beta) — compile/package verified
+[*]0.111.1 — compile/package verified
+[*]0.114.0 — compile/package verified
 [/list]
 The mod ships as a [b]multi-version bundle[/b]: the loader automatically picks the logic matching your game version.
 

@@ -10,7 +10,7 @@ namespace AiTeammate.AiTeammateCode.Compat;
 /// share one message so the game only has to register a single mod message type:
 ///
 /// <list type="bullet">
-/// <item><see cref="AiSyncBus.KindCombatPlan"/> — a combat decision plan (JSON of the validated actions).</item>
+/// <item><see cref="AiSyncBus.KindCombatText"/> — combat chat or thoughts for display.</item>
 /// <item><see cref="AiSyncBus.KindChoice"/> — one out-of-combat choice index (card reward / event / rest).</item>
 /// <item><see cref="AiSyncBus.KindState"/> — the host's authoritative <see cref="SerializablePlayer"/> snapshot of the AI player.</item>
 /// </list>
@@ -20,10 +20,10 @@ public struct AiSyncMessage : INetMessage
     /// <summary>One of the <see cref="AiSyncBus"/> kind constants.</summary>
     public byte kind;
 
-    /// <summary>Deterministic context key, e.g. <c>combat:12:2:1</c> or <c>event:NEOW:3</c>.</summary>
+    /// <summary>Deterministic context key, e.g. <c>thought</c> or <c>event:NEOW:3</c>.</summary>
     public string key;
 
-    /// <summary>JSON payload (combat plan / out-of-combat choice). Empty for state snapshots.</summary>
+    /// <summary>Combat text or serialized out-of-combat choice. Empty for state snapshots.</summary>
     public string json;
 
     /// <summary>Authoritative AI player snapshot; only set for state messages.</summary>

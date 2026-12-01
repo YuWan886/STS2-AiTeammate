@@ -16,7 +16,7 @@
 | 触发条件 | 桥接运行 + `AgentBridgeAllowActions` + 至少一个客户端 | 同上，且本局存在 `AiTeammateManager.AiPlayer`（单人爬塔或多人 AI 队友） |
 | 工具面 | 出牌/药水/结束回合/`choose`/`select_cards`/`proceed` | 只有 `sts2_decide`；UI 动作在 `AgentActions.Start` 因 `snap.AiControlled` 直接失败（`AgentActions.cs:124`） |
 | 选牌 | `NPlayerHand.SelectCards` 被换成 `kind=hand_select` 决策 | AI 自己的选牌也走决策，但只在单人局；多人局各端跑同一份确定性启发式 |
-| 多人局语义 | 只驱动自己那份；别人的回合/投票不受影响 | 计划经 `externalBrain` 字段同步，各端执行模式必须一致 |
+| 多人局语义 | 只驱动自己那份；别人的回合/投票不受影响 | 房主执行计划，队列向各端同步 AI 的出牌及回合动作 |
 
 `AgentBridgeAllowActions=false` 为只读：`sts2_hello/takeover/state/wait/read/note/set_nickname/screenshot/chat_poll/chat_send` 仍可用，其余返回 `Action tools are disabled in the mod settings.`（`AgentToolExecutor.cs:53`）。
 
@@ -181,7 +181,7 @@ TCP + UTF-8 行分隔 JSON，一行一个请求，一行一个响应。
 - **快照形态**：`decision{id,kind,player,net_id,age_seconds,max_wait_seconds,system_prompt,prompt,options,answer_with}`，选牌类额外带 `min_select/max_select/allow_empty/answer_shape`。
 - **等待预算** `AgentFallbackSeconds×3`，clamp 60..300 秒（`AgentFallbackSeconds=0` 时直接 300）。同一时刻只挂一个决策，新决策把旧的以 null resolve（`superseded` 日志）。
 - **连着 ≠ 在驱动**：`AgentDecisionBroker.AgentWatching` 要求 `Enabled` 且 `ClientIdleSeconds <= AgentFallbackSeconds`（为 0 时用 30 秒窗口）。超过窗口的决策**不挂起**，直接走自带后端（`AgentDecisionBroker.cs:172`）——dsh 恢复调用后立刻回到 dsh 手里。
-- **执行模式**：`AiTeammateManager.ExternalBrainActive` 决定"按模型原序出牌、跳过 Phase 3 清空手牌、允许更多决策轮次"。它是**全房一致项**：房主取本机 `AgentDecisionBroker.Enabled`，客户端跟随战斗计划里的 `externalBrain` 字段（`AiCombatPlanCodec`），不一致就切换（`AiTeammateManager.cs:765,805`）。两端播放顺序不同 → 弃牌堆顺序分叉 → `StateDivergence` 踢人。
+- 房主通过 `AgentDecisionBroker.Enabled` 设置 `ExternalBrainActive`，按 dsh 给出的顺序出牌并按需追加决策。客户端执行房主提交的游戏动作。
 - **轮次预算**：外部大脑单回合最多 6 次决策（内置 3 次），硬超时 `330 + 90×(轮次-1)` 秒（`AiTeammateManager.cs:37,770`）；仍有能量/辉星且有可打牌才会追加下一次。内置后端 `Math.Clamp(CombatTurnBudgetSeconds,15,180)` 秒。
 - Phase 3（启发式清空剩余手牌）在 `ExternalBrainActive` 时关闭（`CombatDecisionExecutor.cs`），否则会花掉 dsh 还没看见的抽牌。**代偿**：战斗计划含 `end_turn` 但手牌仍有可打牌时，`AiTeammateManager` 会向外部大脑真补问一次（每回合一次，和人类结束回合时的撤销 ready 共用同一个一次性标记）。
 - 决策返回 `tool_calls`（`read_pile`/`card_info` …）仍有效：主线程执行只读工具、结果拼进新 prompt 再挂一次决策。

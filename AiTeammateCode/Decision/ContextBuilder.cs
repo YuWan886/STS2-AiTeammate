@@ -277,7 +277,7 @@ public class ContextBuilder
         var costStr = FormatCostCompact(card);
 
         // 目标类型
-        var targetStr = card.TargetType.ToString();
+        var targetStr = card.TargetType == TargetType.AnyPlayer ? "AnyPlayer（存活玩家名或 self）" : card.TargetType.ToString();
 
         // 效果描述
         var desc = PromptTextHelper.ResolveCardDescription(card, PileType.Hand, card.Id.Entry);

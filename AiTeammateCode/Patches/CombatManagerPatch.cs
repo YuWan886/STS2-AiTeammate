@@ -50,7 +50,7 @@ public static class CombatManagerPatch
         var manager = AiTeammateManager.Instance;
         if (!manager.IsInitialized || manager.AiPlayer == null) return;
 
-        if (player == manager.AiPlayer) return;
+        if (player == manager.AiPlayer || AiMultiplayer.IsCombatHost || !AiMultiplayer.DrivesCombat) return;
 
         if (CombatManager.Instance.IsOverOrEnding) return;
 
@@ -86,7 +86,7 @@ public static class CombatManagerPatch
         var state = CombatManager.Instance.DebugOnlyGetState();
         if (state?.CurrentSide != CombatSide.Player) return;
 
-        if (player == manager.AiPlayer) return;
+        if (player == manager.AiPlayer || AiMultiplayer.IsCombatHost || !AiMultiplayer.DrivesCombat) return;
 
         if (manager.ConsumePendingExtraPlayerTurnCombatDecision())
         {
@@ -161,8 +161,8 @@ public static class CombatManagerPatch
 [HarmonyPatch(typeof(ActionQueueSynchronizer), nameof(ActionQueueSynchronizer.RequestEnqueue))]
 public static class CombatTurnTransitionPatch
 {
-    [HarmonyPrefix]
-    public static void BeforeRequestEnqueue(GameAction action)
+    [HarmonyPostfix]
+    public static void AfterRequestEnqueue(GameAction action)
     {
         if (action is not ReadyToBeginEnemyTurnAction)
             return;
@@ -172,7 +172,7 @@ public static class CombatTurnTransitionPatch
             return;
 
         var aiPlayer = manager.AiPlayer;
-        if (aiPlayer == null)
+        if (aiPlayer == null || action.OwnerId == aiPlayer.NetId)
             return;
 
         CombatDecisionExecutor.TrySignalReadyToBeginEnemyTurn(aiPlayer);

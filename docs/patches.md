@@ -28,7 +28,8 @@ loader 侧另有 `HarmonyPatchAllTypeLoadGuard`（把 `PatchAll` 的 `TypeLoadEx
 | 类 | 目标 | 作用 |
 |---|---|---|
 | `CombatManagerPatch`（类级 `[HarmonyPatch(typeof(CombatManager))]`） | `SetUpCombat`、`SetReadyToEndTurn`；订阅 `TurnStarted` / `CombatWon` | 检测 AI、驱动战斗回合、强制结束兜底、战后记忆生成。 |
-| `CombatTurnTransitionPatch` | `ActionQueueSynchronizer.RequestEnqueue`（prefix，只处理 `ReadyToBeginEnemyTurnAction`） | 多人下等 AI 第一阶段结束后替它发“准备进入敌方回合”信号。**单人绝不发**：`SetReadyToBeginEnemyTurn` 在那里没有守卫，会重复游戏的转换。 |
+| `CombatTurnTransitionPatch` | `ActionQueueSynchronizer.RequestEnqueue`（postfix） | 房主在原生 ready 动作入队且所有玩家已结束回合后，为 AI 补交一次进入敌方回合的动作。 |
+| `AnyPlayerCardTargetPatch` | `CardModel.IsValidTarget` | AI 的 `AnyPlayer` 牌可指定本场战斗的存活玩家，包括自己。 |
 
 ## 多人同步
 

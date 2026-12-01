@@ -9,12 +9,12 @@ namespace AiTeammate.AiTeammateCode.Compat;
 /// Registered mod-message plumbing for <see cref="AiSyncMessage"/>.
 ///
 /// The host publishes; clients either receive a fire-and-forget payload (state snapshot) or complete
-/// a pending <see cref="AwaitAsync"/> call (combat plans / out-of-combat choices). Messages received
+/// a pending <see cref="AwaitAsync"/> call (out-of-combat choices). Messages received
 /// before the corresponding await starts are cached so a fast host never starves a slow client.
 /// </summary>
 internal static class AiSyncBus
 {
-    public const byte KindCombatPlan = 1;
+    public const byte KindCombatText = 4;
     public const byte KindChoice = 2;
     public const byte KindState = 3;
 
@@ -101,6 +101,12 @@ internal static class AiSyncBus
         }
     }
 
+    public static void PublishCombatText(string thinking, string chat)
+    {
+        if (!string.IsNullOrWhiteSpace(thinking)) Publish(KindCombatText, "thought", thinking);
+        if (!string.IsNullOrWhiteSpace(chat)) Publish(KindCombatText, "chat", chat);
+    }
+
     /// <summary>Host: broadcast the authoritative AI player snapshot.</summary>
     public static bool PublishState(SerializablePlayer player, string reason)
     {
@@ -175,6 +181,17 @@ internal static class AiSyncBus
         // never looped back to it).
         if (RunManager.Instance?.NetService?.Type != NetGameType.Client)
             return;
+
+        if (message.kind == KindCombatText)
+        {
+            MainThread.Post(() =>
+            {
+                var chat = AiTeammateManager.Instance.ChatManager;
+                if (message.key == "thought") chat.AddAiThought(message.json);
+                else if (message.key == "chat") chat.AddAiMessage(message.json, Chat.ChatMessageSource.Combat);
+            });
+            return;
+        }
 
         if (message.kind == KindState)
         {

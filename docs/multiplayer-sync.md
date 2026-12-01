@@ -4,16 +4,13 @@
 
 ## Authority（谁做决定）
 
-`Compat/AiMultiplayer`：房主拥有全部 AI 决策，客户端（`IsFollower`）从不向 LLM 请求 AI 决策；单人和回放也是 authority。`RequiresDecisionSync` 在网络房主且真人 ≥2 时为 true，客户端恒为 true。
+联机时由房主决定 AI 的行动。`AiMultiplayer.RequiresDecisionSync` 在已连接的房主和客户端上都成立，包括只有一名真人的房间。
 
-## 战斗计划
+## 战斗动作
 
-卡牌用 `CardCmd.AutoPlay` 打出，它直接改本地模拟、从不入动作队列 → 房主发布每个通过校验的决策 pass（`floor:turn:pass`），客户端执行同一份计划（`Compat/AiCombatPlanCodec` + `AiSyncBus.KindCombatPlan`）。
+房主运行决策循环，按出牌顺序向 `ActionQueueSynchronizer` 提交 `PlayCardAction`、`UsePotionAction` 和 `EndPlayerTurnAction`。`AiActionOwnerPatch` 将广播中的玩家 ID 设为 AI；每个客户端用该 ID、战斗卡牌索引和目标生物 ID 重建动作。出牌费用由游戏结算。房主等当前牌执行完毕，再处理下一张或下一轮决策。
 
-- 计划里带 `externalBrain`，即**执行模式**：dsh 驱动 = 按计划顺序打、跳过 Phase 3、每回合最多 6 pass；内置 = 先技能后攻击、Phase 3 补齐、3 pass。
-- `AiTeammateManager.ExternalBrainActive` 是当回合的模式：authority 从本地 `AgentDecisionBroker.Enabled` 求出，follower 从计划里的 `DecisionResult.ExternalBrain` 采纳并重算 pass 预算。
-- **绝不要用 `AgentDecisionBroker.Enabled` 分支任何会影响“打哪张牌”的逻辑**：该标志是 per-machine 的。两端用不同顺序执行同一份计划会让 AI 的弃牌堆 desync（2026-11-07 实例：房主 `[NEUT,DEF,DEF,STRIKE]` vs 客户端 `[DEF,DEF,NEUT,STRIKE]` → `StateDivergence`）。
-- 药水动作走动作队列，只有 authority 入队（`CombatDecisionExecutor.UseOnePotion`），客户端等复制过来的动作。
+客户端和回放仅执行队列中的战斗动作。思考与聊天通过 `AiSyncBus.KindCombatText` 单独显示。所有玩家结束回合、第一阶段结算完毕后，房主才为缺少网络对端的 AI 补发 `ReadyToBeginEnemyTurnAction`。
 
 ## 非战斗选择
 

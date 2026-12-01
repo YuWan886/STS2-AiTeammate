@@ -25,6 +25,11 @@ internal static class AiMultiplayer
         }
     }
 
+    // Clients and replays consume the host's GameActions, including the AI's two ready actions.
+    public static bool DrivesCombat => RunManager.Instance?.NetService?.Type is not (NetGameType.Client or NetGameType.Replay);
+
+    public static bool IsCombatHost => RunManager.Instance?.NetService?.Type == NetGameType.Host;
+
     /// <summary>True on a client that mirrors a host-driven AI teammate.</summary>
     public static bool IsFollower => !IsAuthority;
 
@@ -39,39 +44,8 @@ internal static class AiMultiplayer
         }
     }
 
-    /// <summary>
-    /// True when more than one human shares this run. With a single human every peer sees the same
-    /// machine (singleplayer or host-alone), so the AI may keep its local LLM decisions.
-    /// </summary>
-    public static bool IsMultiHuman
-    {
-        get
-        {
-            if (!IsNetworked)
-                return false;
-
-            var state = RunManager.Instance?.DebugOnlyGetState();
-            if (state == null)
-            {
-                // Host without a state yet: assume networked (a client is connected).
-                return RunManager.Instance?.NetService?.Type == NetGameType.Client;
-            }
-
-            var humans = 0;
-            foreach (var player in state.Players)
-            {
-                if (!AiIdentity.IsAi(player))
-                    humans++;
-            }
-            return humans > 1;
-        }
-    }
-
-    /// <summary>
-    /// True when a decision must be synchronized with the other peers. Two humans always do; a host
-    /// that is alone with the AI does not need to (there is nobody to diverge from).
-    /// </summary>
-    public static bool RequiresDecisionSync => IsNetworked && (IsFollower || IsMultiHuman);
+    // The host may manage the AI while the only human is a remote client.
+    public static bool RequiresDecisionSync => IsNetworked;
 
     public static Player? AiPlayer => AiTeammateManager.Instance.AiPlayer;
 }

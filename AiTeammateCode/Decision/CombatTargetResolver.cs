@@ -2,6 +2,8 @@ using System.Text.RegularExpressions;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -57,6 +59,28 @@ internal static class CombatTargetResolver
 {
     private static readonly Regex HpHintPattern = new(@"(\d{1,4})\s*/\s*(\d{1,4})", RegexOptions.Compiled);
 
+    public static TargetResolution ResolvePlayerCard(CombatState state, Player owner, CardModel card,
+        string? requested, Creature? locked = null)
+    {
+        var players = state.Players.Where(p => p.Creature.IsAlive);
+        if (locked != null)
+            return players.Any(p => p.Creature == locked) ? TargetResolution.Ok(locked)
+                : TargetResolution.Fail("锁定目标不是存活玩家");
+
+        if (!string.IsNullOrWhiteSpace(requested))
+            return Resolve(state, owner, requested, TargetScope.Ally);
+
+        // Stable ties follow the run's player order. Only the authority chooses the target.
+        Player? chosen;
+        if (card.DynamicVars.ContainsKey("Heal") || card.DynamicVars.ContainsKey("Block") || card.DynamicVars.ContainsKey("CalculatedBlock"))
+            chosen = players.MinBy(p => (double)p.Creature.CurrentHp / Math.Max(1, p.Creature.MaxHp));
+        else
+            chosen = players.Select(p => (Player: p, Attacks: p.PlayerCombatState?.Hand.Cards.Where(c => c.Type == CardType.Attack).ToList()))
+                .OrderByDescending(p => p.Attacks?.Sum(c => Math.Max(0, PromptTextHelper.ResolveEnergyCost(c))) ?? 0)
+                .ThenByDescending(p => p.Attacks?.Count ?? 0).Select(p => p.Player).FirstOrDefault();
+        return chosen == null ? TargetResolution.Fail("没有存活玩家") : TargetResolution.Ok(chosen.Creature);
+    }
+
     public static TargetResolution Resolve(CombatState? state, Player? owner, string? targetText,
         TargetScope scope = TargetScope.Any)
     {
@@ -72,12 +96,12 @@ internal static class CombatTargetResolver
 
         if (IsSelfAlias(normalized))
         {
-            return owner?.Creature != null
+            return owner?.Creature is { IsAlive: true } && scope != TargetScope.Enemy
                 ? TargetResolution.Ok(owner.Creature)
                 : TargetResolution.Fail("找不到自己的角色，无法把目标设为自己");
         }
 
-        if (state != null && IsTeammateAlias(normalized))
+        if (state != null && scope != TargetScope.Enemy && IsTeammateAlias(normalized))
         {
             var teammates = state.Players.Where(p => p != owner && p.Creature.IsAlive).ToList();
             if (teammates.Count == 1)

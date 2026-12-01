@@ -303,10 +303,6 @@ public class AiTeammateManager
 
     /// <summary>
     /// 本回合是否按“外部大脑(dsh)”规则执行：按计划原序出牌、跳过 Phase 3 清空手牌、允许多轮决策。
-    /// 这是**全房统一**的执行模式：房主用本机 dsh 状态决定，客户端从房主的战斗计划里读取
-    /// （<see cref="DecisionResult.ExternalBrain"/>）。绝不能用本机 <c>AgentDecisionBroker.Enabled</c>
-    /// 判断——同一份计划两端播放顺序不同会让 AI 弃牌堆顺序分叉（2026-11-07 实测：NEUTRALIZE
-    /// 在房主端第一个进弃牌堆、在客户端被挪到最后，checksum 立刻不一致）。
     /// </summary>
     public bool ExternalBrainActive { get; private set; }
 
@@ -627,51 +623,9 @@ public class AiTeammateManager
         SoloRunController.TryBind(this);
     }
 
-    /// <summary>
-    /// Produces one combat decision pass. The host runs the LLM and broadcasts the plan; every
-    /// client waits for that plan and executes it verbatim so both simulations stay identical.
-    /// Outside a networked multiplayer run this is just the normal local LLM call.
-    /// </summary>
-    private async Task<DecisionResult> DecideCombatPlanAsync(int decisionPass, CancellationToken ct)
-    {
-        var aiPlayer = AiPlayer;
-        if (aiPlayer == null)
-            return DecisionResult.Fallback();
-
-        if (!AiMultiplayer.RequiresDecisionSync)
-        {
-            return await Task.Run(async () => await DecisionService.DecideCombatAsync(aiPlayer, ct), ct);
-        }
-
-        if (AiMultiplayer.IsAuthority)
-        {
-            var own = await Task.Run(async () => await DecisionService.DecideCombatAsync(aiPlayer, ct), ct);
-            // The execution mode travels with the plan: followers must replay in the same order and
-            // skip the same phases, regardless of whether they have a dsh attached locally.
-            own.ExternalBrain = AgentDecisionBroker.Enabled;
-            AiCombatPlanCodec.Publish(aiPlayer, decisionPass, own);
-            return own;
-        }
-
-        // Follower: mirror the host's plan. The hard turn budget (45 s) is the upper bound, so a
-        // missing plan means the host hit its own fallback — use the same deterministic fallback.
-        AiSyncBus.EnsureRegistered();
-        var key = AiCombatPlanCodec.Key(aiPlayer, decisionPass);
-        AiLog.Log("COMBAT", $"等待房主战斗决策 ({key})");
-        var json = await AiSyncBus.AwaitAsync(AiSyncBus.KindCombatPlan, key, TimeSpan.FromSeconds(40), ct);
-        var plan = AiCombatPlanCodec.Deserialize(json);
-        if (plan == null)
-        {
-            AiLog.LogDecisionFailure("未收到房主的战斗计划，使用本地兜底");
-            return DecisionResult.Fallback();
-        }
-
-        return plan;
-    }
-
     public async Task ProcessCombatTurnAsync()
     {
-        if (AiPlayer == null || !IsInitialized) return;
+        if (AiPlayer == null || !IsInitialized || !AiMultiplayer.DrivesCombat) return;
 
         // Don't process turns if combat is already over or ending.
         // TurnStarted can fire during reward processing when combat
@@ -702,6 +656,9 @@ public class AiTeammateManager
         }
         _staleBindingNotifiedNetId = 0;
 
+        if (state.CurrentSide != CombatSide.Player || CombatManager.Instance.IsPlayerReadyToEndTurn(AiPlayer))
+            return;
+
         // === CRITICAL: AI death detection ===
         // If the AI died during the enemy turn, immediately end turn
         // so we don't deadlock the game waiting for a dead player.
@@ -712,7 +669,7 @@ public class AiTeammateManager
             {
                 // The player→enemy transition is signalled after end-of-turn phase one
                 // (CombatTurnTransitionPatch); an extra signal here would start a second one.
-                CombatManager.Instance.SetReadyToEndTurn(AiPlayer, false);
+                CombatExecutor.TryEndTurn(AiPlayer);
             }
             catch { }
             return;
@@ -729,7 +686,7 @@ public class AiTeammateManager
             // once after end-of-turn phase one (CombatTurnTransitionPatch).
             try
             {
-                CombatManager.Instance.SetReadyToEndTurn(AiPlayer, false);
+                CombatExecutor.TryEndTurn(AiPlayer);
             }
             catch { }
             return;
@@ -765,12 +722,7 @@ public class AiTeammateManager
             // timeout and card execution takes <5s. When dsh is driving the AI, a turn legitimately
             // takes minutes (the agent has to read the prompt and answer) and can now hold several
             // decision passes (one per mid-turn draw), so both the pass count and the net widen.
-            // The execution mode must be identical on every peer (see ExternalBrainActive). The
-            // authority decides with the local dsh state; a follower adopts it from the host's plan
-            // below. Until that plan lands a follower assumes the generous setting, so a slow host
-            // is never cut short by the client's own (smaller) budget.
-            var syncedFollower = AiMultiplayer.RequiresDecisionSync && !AiMultiplayer.IsAuthority;
-            ExternalBrainActive = AgentDecisionBroker.Enabled || syncedFollower;
+            ExternalBrainActive = AgentDecisionBroker.Enabled;
 
             var maxDecisionPasses = ExternalBrainActive
                 ? MaxExternalAgentCombatDecisionPassesPerTurn
@@ -805,23 +757,11 @@ public class AiTeammateManager
                     AiLog.Log("COMBAT", $"检测到AI仍有能量和可打牌，继续发起第{decisionPass}次战斗决策");
                 }
 
-                // Run AI backend decision on background thread (HTTP call with timeout).
-                // In multiplayer only the host may call the LLM for the AI: cards are auto-played
-                // into each peer's local simulation (CardCmd.AutoPlay is never enqueued), so every
-                // peer must execute the exact same plan or the run diverges.
-                var result = await DecideCombatPlanAsync(decisionPass, effectiveCt);
-
-                // Followers replay the host's plan, so they must also replay the host's mode and
-                // pass budget — playing in plan order on one peer and "skills first" on the other
-                // is exactly how the AI's discard pile order diverged (StateDivergence kick).
-                if (syncedFollower && result.ExternalBrain != ExternalBrainActive)
-                {
-                    ExternalBrainActive = result.ExternalBrain;
-                    maxDecisionPasses = ExternalBrainActive
-                        ? MaxExternalAgentCombatDecisionPassesPerTurn
-                        : MaxCombatDecisionPassesPerTurn;
-                    AiLog.Log("COMBAT", $"跟随房主执行模式: {(ExternalBrainActive ? "外部大脑(原序)" : "内置(先技能后攻击)")}");
-                }
+                var player = AiPlayer;
+                var result = await Task.Run(() => DecisionService.DecideCombatAsync(player, effectiveCt), effectiveCt);
+                effectiveCt.ThrowIfCancellationRequested();
+                if (AiSyncBus.CanPublish)
+                    AiSyncBus.PublishCombatText(result.Thinking, result.ChatMessage);
 
                 // Log the AI's decision
                 if (result.IsFallback)
@@ -935,8 +875,8 @@ public class AiTeammateManager
         }
         catch (OperationCanceledException)
         {
-            AiLog.Log("SYSTEM", "回合处理被新回合中断");
-            turnInProgress = false; // New turn started, don't force-end in finally
+            turnInProgress = !ct.IsCancellationRequested; // Only a timeout of this turn needs the safety net.
+            AiLog.Log("SYSTEM", turnInProgress ? "战斗决策超时，结束AI回合" : "回合处理被新回合中断");
             shouldAdvanceDirectives = false;
         }
         catch (Exception ex)
@@ -972,11 +912,11 @@ public class AiTeammateManager
                     if (CombatManager.Instance.IsInProgress)
                     {
                         var curState = CombatManager.Instance.DebugOnlyGetState();
-                        if (curState?.CurrentSide == CombatSide.Player
-                            && curState.Players.Contains(AiPlayer))
+                        if (ReferenceEquals(curState, state) && state.CurrentSide == CombatSide.Player
+                            && state.Players.Contains(AiPlayer) && !ct.IsCancellationRequested)
                         {
                             AiLog.Log("SYSTEM", "安全网：强制结束AI回合");
-                            CombatManager.Instance.SetReadyToEndTurn(AiPlayer, false);
+                            CombatExecutor.TryEndTurn(AiPlayer);
                         }
                     }
                 }
