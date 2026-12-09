@@ -162,7 +162,7 @@ public static class EventAutoChoicePatch
             if (aiEvent.IsFinished) return;
 
             var options = aiEvent.CurrentOptions;
-            if (options == null || options.Count != 1) return;
+            if (options == null || options.Count != 1 || options[0].IsLocked) return;
 
             var title = options[0].Title.SafeText(aiEvent);
             var pageBefore = Fingerprint(aiEvent);
@@ -207,13 +207,28 @@ public static class EventAutoChoicePatch
             return;
 
         // Identical page identity on every peer: event id + the option titles of the current page.
-        var pageKey = "";
+        string pageKey;
+        int automaticOption;
+        int[] selectable;
         try
         {
             var currentEvent = eventSync.GetEventForPlayer(aiPlayer);
             pageKey = Fingerprint(currentEvent);
+            automaticOption = ThingsCompatibility.GetAutomaticEventOption(currentEvent, SoloRunController.IsActive);
+            selectable = Enumerable.Range(0, currentEvent.CurrentOptions.Count)
+                .Where(i => !currentEvent.CurrentOptions[i].IsLocked).ToArray();
+            if (selectable.Length == 0 || currentEvent.CurrentOptions.Count != optionDescs.Count)
+            {
+                Interlocked.Exchange(ref _decisionInFlight, 0);
+                return;
+            }
         }
-        catch { /* the task re-reads the event on the main thread */ }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _decisionInFlight, 0);
+            MainFile.Logger.Warn($"AI event options unavailable: {ex.Message}");
+            return;
+        }
 
         _ = Task.Run(async () =>
         {
@@ -228,14 +243,24 @@ public static class EventAutoChoicePatch
                 string reason;
                 if (!AiMultiplayer.RequiresDecisionSync || AiMultiplayer.IsAuthority)
                 {
-                    (choice, reason) = await manager.DecisionService.DecideEventAsync(
-                        aiPlayer, optionDescs, CancellationToken.None);
+                    if (automaticOption >= 0 || selectable.Length == 1)
+                    {
+                        choice = automaticOption >= 0 ? automaticOption : selectable[0];
+                        reason = automaticOption >= 0 ? "选择可直接结算的事件选项" : "唯一可选项";
+                    }
+                    else
+                    {
+                        var descriptions = selectable.Select(i => optionDescs[i]).ToList();
+                        var (index, why) = await manager.DecisionService.DecideEventAsync(
+                            aiPlayer, descriptions, CancellationToken.None);
+                        choice = index >= 0 && index < selectable.Length ? selectable[index] : selectable[0];
+                        reason = why;
+                    }
 
                     // The host's choice is the only one that may advance the AI's event: a second
                     // LLM answer on a client would apply different relic/card/HP effects there.
                     if (AiMultiplayer.RequiresDecisionSync)
                     {
-                        if (choice < 0 || choice >= optionDescs.Count) choice = 0;
                         AiSyncBus.Publish(AiSyncBus.KindChoice, "event:" + pageKey, choice.ToString());
                     }
                 }
@@ -245,21 +270,18 @@ public static class EventAutoChoicePatch
                     AiSyncBus.EnsureRegistered();
                     var payload = await AiSyncBus.AwaitAsync(
                         AiSyncBus.KindChoice, "event:" + pageKey, TimeSpan.FromSeconds(30));
-                    if (int.TryParse(payload, out var hostChoice) && hostChoice >= 0 && hostChoice < optionDescs.Count)
+                    if (int.TryParse(payload, out var hostChoice) && selectable.Contains(hostChoice))
                     {
                         choice = hostChoice;
                         reason = "跟随房主决策";
                     }
                     else
                     {
-                        choice = 0;
+                        choice = automaticOption >= 0 ? automaticOption : selectable[0];
                         reason = "未收到房主事件决策，使用默认选项";
                         manager.AiLog.LogDecisionFailure("事件决策未同步，使用默认选项");
                     }
                 }
-
-                // Validate against captured option count, clamp if needed
-                if (choice < 0 || choice >= optionDescs.Count) choice = 0;
 
                 var finalChoice = choice;
                 var finalReason = reason;
@@ -273,28 +295,26 @@ public static class EventAutoChoicePatch
                     try
                     {
                         var aiEvent = eventSync.GetEventForPlayer(aiPlayer);
-                        if (aiEvent.IsFinished) return;
+                        if (aiEvent.IsFinished || Fingerprint(aiEvent) != pageKey) return;
                         var options = aiEvent.CurrentOptions;
-                        if (options == null || options.Count == 0) return;
-                        var safeChoice = finalChoice >= options.Count ? 0 : finalChoice;
-
+                        if (options == null || finalChoice >= options.Count || options[finalChoice].IsLocked) return;
                         // Capture title BEFORE calling ChooseOptionForEvent (it may modify the options list)
-                        var title = options[safeChoice].Title.SafeText(aiEvent);
+                        var title = options[finalChoice].Title.SafeText(aiEvent);
                         var pageBefore = Fingerprint(aiEvent);
 
                         if (SoloRunController.IsActive)
                         {
                             // Local-player path handles both shared and non-shared events.
-                            eventSync.ChooseLocalOption(safeChoice);
+                            eventSync.ChooseLocalOption(finalChoice);
                         }
                         else
                         {
                             var method = AccessTools.Method(typeof(EventSynchronizer), "ChooseOptionForEvent");
-                            method?.Invoke(eventSync, new object[] { aiPlayer, safeChoice });
+                            method?.Invoke(eventSync, new object[] { aiPlayer, finalChoice });
                         }
 
-                        manager.AiLog.LogEvent("事件选择", $"选择选项 {safeChoice} [{title}] | {finalReason}");
-                        manager.AiLog.Log("AI_ACTION", $"事件: 选择选项 {safeChoice} [{title}] | NetId={aiPlayer.NetId}");
+                        manager.AiLog.LogEvent("事件选择", $"选择选项 {finalChoice} [{title}] | {finalReason}");
+                        manager.AiLog.Log("AI_ACTION", $"事件: 选择选项 {finalChoice} [{title}] | NetId={aiPlayer.NetId}");
 
                         // Remember the page we just answered: until the event actually swaps its options
                         // (an async option effect may be waiting on a screen) the resolver must wait, not
@@ -580,7 +600,7 @@ public static class MapAutoVotePatch
             manager.DetectAndBindAiPlayer();
 
         if (manager.AiPlayer == null) return;
-        if (player == manager.AiPlayer) return;
+        if (AiIdentity.IsAi(player)) return;
         if (destination == null) return;
 
         // Verify AI player is in the RunState players list before voting.

@@ -148,6 +148,7 @@ mod 不负责启动 dsh——没有打开的 dsh 就没人认领这个邀请。�
 
 ## 模组联动
 
+- **STS2_Things**（可选）支持「征程」的铁道、长廊 Boss 路线与进阶双 Boss。暗渠货栅、古藤刻痕盘、蚌口夹珍、古林落籽盘中，AI 会选择可直接结算的选项。铜鼎争宝在单人自动爬塔时选择平分，联机时跟随玩家投票。
 - [**RitsuLib**](https://github.com/BAKAOLC/STS2-RitsuLib)：**必需**，设置页与提示由它提供。
 - [**海克斯符文（HextechRunes）**](https://www.bilibili.com/video/BV1AE9xByEuM/)：可选软兼容。检测到该 Mod 时，AI 会自己完成海克斯三选一、锻造/遗物选择并确认幕选择（单人爬塔时也会自动点选界面）；未安装时自动跳过。
 - **dsh（DeepSeek Harness）+ `dsh-sts2`**：可选，让外部 Agent 直接接管游戏。

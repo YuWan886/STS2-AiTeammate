@@ -69,7 +69,9 @@ public static class SoloMapNavigator
                 return;
 
             var descriptions = points.Select(p => ContextBuilder.DescribeMapPoint(p.Point)).ToList();
-            var (choice, reason) = await manager.DecisionService.DecideMapNavigationAsync(aiPlayer, descriptions, ct);
+            var (choice, reason) = points.Count == 1
+                ? (0, "唯一可达节点")
+                : await manager.DecisionService.DecideMapNavigationAsync(aiPlayer, descriptions, ct);
 
             await AiFlowControl.WaitWhilePausedAsync(ct);
 
@@ -81,6 +83,9 @@ public static class SoloMapNavigator
             choice = Math.Clamp(choice, 0, points.Count - 1);
 
             var chosen = points[choice];
+            if (!Godot.GodotObject.IsInstanceValid(chosen) || !chosen.IsEnabled
+                || chosen.State != MapPointState.Travelable || !screen.IsTravelEnabled)
+                return;
             if (!string.IsNullOrWhiteSpace(reason))
                 manager.AiLog.Log("AI_THINK", $"[地图] {reason}");
             manager.AiLog.Log("AI_ACTION", $"选路: {descriptions[choice]}");

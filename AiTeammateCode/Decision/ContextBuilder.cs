@@ -5,12 +5,14 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Platform;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using AiTeammate.AiTeammateCode;
 using AiTeammate.AiTeammateCode.Agent;
@@ -967,9 +969,12 @@ public class ContextBuilder
         if (travelable.Count == 1 && travelable[0].PointType == MapPointType.Ancient)
             sb.AppendLine("（幕开局的先古房间：必须先进入它，本幕下一行的房间才会开放。）");
 
-        sb.AppendLine(runState.Map.SecondBossMapPoint is { } secondBoss
-            ? $"Boss: {DescribeMapPoint(runState.Map.BossMapPoint)} | 第二Boss: {DescribeMapPoint(secondBoss)}"
-            : $"Boss: {DescribeMapPoint(runState.Map.BossMapPoint)}");
+        if (ThingsCompatibility.HasJourneyBossRoutes(runState))
+            sb.AppendLine($"长廊 Boss: {DescribeMapPoint(runState.Map.BossMapPoint)} | 铁道 Boss: {DescribeMapPoint(runState.Map.SecondBossMapPoint!)}");
+        else
+            sb.AppendLine(runState.Map.SecondBossMapPoint is { } secondBoss
+                ? $"Boss: {DescribeMapPoint(runState.Map.BossMapPoint)} | 第二Boss: {DescribeMapPoint(secondBoss)}"
+                : $"Boss: {DescribeMapPoint(runState.Map.BossMapPoint)}");
 
         var visited = new HashSet<MapCoord>(GetVisitedMapCoords());
         sb.AppendLine("路线图（行: 节点[类型] -> 后续节点坐标）:");
@@ -1058,11 +1063,13 @@ public class ContextBuilder
     /// the act's starting point (the Ancient room) before the first move, the boss after the last
     /// normal row, and the second boss after the first boss.
     /// </summary>
-    public static IReadOnlyList<MapPoint> GetTravelableMapPoints(Player aiPlayer)
+    public static IReadOnlyList<MapPoint> GetTravelableMapPoints(Player aiPlayer) =>
+        aiPlayer.RunState is RunState state ? GetTravelableMapPoints(state) : Array.Empty<MapPoint>();
+
+    internal static IReadOnlyList<MapPoint> GetTravelableMapPoints(RunState runState)
     {
-        var runState = RunManager.Instance?.DebugOnlyGetState();
-        var map = runState?.Map;
-        if (runState == null || map == null)
+        var map = runState.Map;
+        if (map == null)
             return Array.Empty<MapPoint>();
 
         // No node visited yet: the map screen only enables StartingMapPoint (the Ancient/start node of
@@ -1074,14 +1081,29 @@ public class ContextBuilder
         if (runState.CurrentMapPoint is not { } current)
             return Array.Empty<MapPoint>();
 
-        if (map.SecondBossMapPoint is { } secondBoss && current.coord == map.BossMapPoint.coord)
+        var journey = ThingsCompatibility.HasJourneyBossRoutes(runState);
+        if (!journey && map.SecondBossMapPoint is { } secondBoss && current.coord == map.BossMapPoint.coord)
             return new[] { secondBoss };
 
         if (current.coord.row == map.GetRowCount() - 1)
-            return new[] { map.BossMapPoint };
+        {
+            if (!journey) return new[] { map.BossMapPoint };
+            // Bosses live outside the regular grid, so GetPointsInRow misses both
+            // when free travel is active. Match JourneyMapTravelabilityPatch here.
+            return Hook.ShouldAllowFreeTravel(runState)
+                ? SortPoints(new[] { map.BossMapPoint, map.SecondBossMapPoint! })
+                : SortPoints(current.Children);
+        }
 
+        // Journey patches MapTravel itself for the A10 bridge in either direction,
+        // horizontal tracks and already visited stations.
         return SortPoints(MapTravel.GetTravelablePointsFrom(runState, current));
     }
+
+    internal static bool ShouldAdvanceAct(RunState state, AbstractRoom room) =>
+        room.IsVictoryRoom || (room.RoomType == RoomType.Boss
+            && state.CurrentMapPoint?.PointType == MapPointType.Boss
+            && !GetTravelableMapPoints(state).Any(p => p.PointType == MapPointType.Boss));
 
     private static IReadOnlyList<MapPoint> SortPoints(IEnumerable<MapPoint> points) =>
         points

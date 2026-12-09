@@ -195,18 +195,9 @@ public static class SoloRoomAutomation
             if (room == null)
                 return;
 
-            if (room.RoomType == RoomType.Boss || room.IsVictoryRoom)
+            if (ContextBuilder.ShouldAdvanceAct(state, room))
             {
-                if (state.Map.SecondBossMapPoint != null
-                    && state.CurrentMapCoord == state.Map.BossMapPoint.coord)
-                {
-                    await GameCompat.ProceedFromTerminalRewardsAsync(run);
-                }
-                else
-                {
-                    run.ActChangeSynchronizer.SetLocalPlayerReady();
-                }
-
+                run.ActChangeSynchronizer.SetLocalPlayerReady();
                 manager.AiLog.Log("AI_ACTION", "Boss 奖励领取完成，准备进入下一幕");
                 return;
             }

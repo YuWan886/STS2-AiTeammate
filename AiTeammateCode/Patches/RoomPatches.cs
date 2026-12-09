@@ -270,7 +270,10 @@ public static class RewardsSetOfferPatch
                     await SoloRoomAutomation.ProceedAfterRoomRewardsAsync(manager);
                 }
             }
-            else
+            else if (rewardsSet.Room is { } room
+                && RunManager.Instance.DebugOnlyGetState() is { } state
+                && ReferenceEquals(state.CurrentRoom, room)
+                && ContextBuilder.ShouldAdvanceAct(state, room))
             {
                 // Signal AI player is ready to proceed to next act.
                 // In multiplayer, the ActChangeSynchronizer waits for ALL players
@@ -348,59 +351,27 @@ public static class MerchantRoomPatch
 }
 
 // ---- Map Navigation ----
-[HarmonyPatch(typeof(NMapScreen), "_Ready")]
-public static class MapScreenPatch
+[HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.Open))]
+public static class MapScreenOpenPatch
 {
     [HarmonyPostfix]
-    public static void AfterReady()
+    public static void AfterOpen(NMapScreen __instance)
     {
+        if (!__instance.IsOpen || !__instance.IsTravelEnabled) return;
         var manager = AiTeammateManager.Instance;
         if (!manager.IsInitialized) return;
 
         SoloRunController.TryBind(manager);
-        if (manager.AiPlayer == null) return;
-
-        var aiPlayer = manager.AiPlayer!;
-
         if (SoloRunController.IsActive)
         {
             SoloMapNavigator.OnMapOpened();
             return;
         }
 
-        Compat.MainThread.Post(() => _ = RequestMapVoteAsync(aiPlayer));
-    }
-
-    /// <summary>
-    /// Multiplayer: let the AI decide its own map vote shortly after the map opens. This used to
-    /// click a node, which votes as the host/local player; only the AI's own slot votes now.
-    /// </summary>
-    private static async Task RequestMapVoteAsync(Player aiPlayer)
-    {
-        try
-        {
-            await Task.Delay(1500);
-            var runState = RunManager.Instance?.DebugOnlyGetState();
-            var synchronizer = RunManager.Instance?.MapSelectionSynchronizer;
-            if (runState == null || synchronizer == null) return;
-
-            AiMapVoter.Request(aiPlayer, synchronizer, runState.MapLocation, fallback: null);
-        }
-        catch (Exception ex)
-        {
-            MainFile.Logger.Error($"Map vote error: {ex.Message}");
-        }
-    }
-}
-
-// Solo climb: the map reopens after every room, so pick a route each time it opens.
-[HarmonyPatch(typeof(NMapScreen), nameof(NMapScreen.Open))]
-public static class MapScreenOpenPatch
-{
-    [HarmonyPostfix]
-    public static void AfterOpen()
-    {
-        SoloMapNavigator.OnMapOpened();
+        var run = RunManager.Instance;
+        if (manager.AiPlayer is { } ai && run?.DebugOnlyGetState() is { } state
+            && run.MapSelectionSynchronizer is { } synchronizer)
+            AiMapVoter.Request(ai, synchronizer, state.MapLocation, fallback: null);
     }
 }
 

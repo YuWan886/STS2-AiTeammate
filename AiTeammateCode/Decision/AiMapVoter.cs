@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Runs;
@@ -6,198 +8,128 @@ using AiTeammate.AiTeammateCode.Compat;
 
 namespace AiTeammate.AiTeammateCode.Decision;
 
-/// <summary>
-/// Multiplayer map voting: the AI decides its own coordinate instead of copying a human vote.
-/// One decision per map location; a human vote (when one exists) is only the fallback so the host
-/// never waits forever on a failed or slow LLM call.
-/// </summary>
 internal static class AiMapVoter
 {
-    /// <summary>Bounded by the "out-of-combat decision limit" setting (default 30s).</summary>
-    private static int DecisionTimeoutMs => DecisionService.OutOfCombatTimeoutMs;
-
-    private static readonly object Gate = new();
-    private static int _busy;
-    private static MapCoord? _fallback;
-
-    /// <summary>
-    /// Starts an independent vote if the AI has not voted for this map yet. Call on the main thread.
-    /// </summary>
-    /// <param name="fallback">Coordinate to use when the decision fails; usually the human's vote.</param>
-    public static void Request(
-        Player aiPlayer,
-        MapSelectionSynchronizer synchronizer,
-        MapLocation source,
-        MapCoord? fallback)
+    // Requests and the final enqueue run on the game thread. Keep the accepted request until
+    // the map moves: another human can vote before the queued AI action has executed.
+    private sealed record RequestState(ulong PlayerId, MapLocation Source, int Generation)
     {
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
-        {
-            // A decision is already running: remember a newly known human vote as the fallback.
-            lock (Gate)
-            {
-                if (fallback.HasValue)
-                    _fallback = fallback;
-            }
-            return;
-        }
+        public MapCoord? HumanVote { get; set; }
+    }
 
-        lock (Gate)
-            _fallback = fallback;
+    private static readonly ConditionalWeakTable<MapSelectionSynchronizer, RequestState> Requests = new();
+
+    public static void Request(Player aiPlayer, MapSelectionSynchronizer synchronizer, MapLocation source, MapCoord? fallback)
+    {
+        var run = RunManager.Instance;
+        if (run?.NetService.Type is not (NetGameType.Host or NetGameType.Singleplayer)
+            || !AiIdentity.IsAi(aiPlayer) || run.MapSelectionSynchronizer != synchronizer)
+            return;
 
         try
         {
-            // The AI slot may have been removed/re-added, and a save load rebuilds every Player
-            // instance: GetVote / GetPlayerSlotIndex use reference equality, so the cached reference
-            // would index -1. Resolve the live instance by NetId first.
-            var runState = RunManager.Instance?.DebugOnlyGetState();
-            var liveAi = runState?.GetPlayer(aiPlayer.NetId);
-            if (runState == null || liveAi == null)
+            var state = run.DebugOnlyGetState();
+            var player = state?.GetPlayer(aiPlayer.NetId);
+            if (state == null || player == null || state.MapLocation != source)
+                return;
+
+            int generation = synchronizer.MapGenerationCount;
+            if (synchronizer.GetVote(player)?.mapGenerationCount == generation)
+                return;
+
+            if (Requests.TryGetValue(synchronizer, out var pending)
+                && pending.Source == source && pending.Generation == generation && pending.PlayerId == player.NetId)
             {
-                ResetState();
+                if (fallback.HasValue) pending.HumanVote = fallback;
                 return;
             }
 
-            aiPlayer = liveAi;
-
-            // Already voted for this map generation (includes votes cast before a reconnect).
-            var existing = synchronizer.GetVote(aiPlayer);
-            if (existing.HasValue && existing.Value.mapGenerationCount == synchronizer.MapGenerationCount)
-            {
-                ResetState();
-                return;
-            }
-
-            var points = ContextBuilder.GetTravelableMapPoints(aiPlayer);
-            _ = VoteAsync(aiPlayer, synchronizer.MapGenerationCount, source, points);
+            var points = ContextBuilder.GetTravelableMapPoints(state);
+            if (points.Count == 0) return;
+            var request = new RequestState(player.NetId, source, generation) { HumanVote = fallback };
+            Requests.AddOrUpdate(synchronizer, request);
+            _ = VoteAsync(player, synchronizer, request, points);
         }
         catch (Exception ex)
         {
-            ResetState();
             MainFile.Logger.Warn($"[MapVote] AI map vote request failed: {ex.Message}");
         }
     }
 
-    private static async Task VoteAsync(
-        Player aiPlayer,
-        int generation,
-        MapLocation source,
-        IReadOnlyList<MapPoint> points)
+    private static async Task VoteAsync(Player player, MapSelectionSynchronizer synchronizer,
+        RequestState request, IReadOnlyList<MapPoint> points)
     {
-        MapCoord? coord = null;
-        var reason = "";
-
+        MapCoord? choice = null;
+        string reason = "";
         try
         {
-            var manager = AiTeammateManager.Instance;
-            if (points.Count > 0 && manager.IsInitialized && manager.DecisionService != null)
+            if (points.Count == 1)
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(DecisionTimeoutMs));
+                choice = points[0].coord;
+                reason = "唯一可达节点";
+            }
+            else
+            {
+                using var cts = new CancellationTokenSource(DecisionService.OutOfCombatTimeoutMs);
                 var descriptions = points.Select(ContextBuilder.DescribeMapPoint).ToList();
-                var (choice, why) = await manager.DecisionService.DecideMapNavigationAsync(aiPlayer, descriptions, cts.Token);
-                reason = why;
-                if (choice >= 0 && choice < points.Count)
-                    coord = points[choice].coord;
+                var (index, why) = await AiTeammateManager.Instance.DecisionService
+                    .DecideMapNavigationAsync(player, descriptions, cts.Token).WaitAsync(cts.Token);
+                if (index >= 0 && index < points.Count)
+                {
+                    choice = points[index].coord;
+                    reason = why;
+                }
             }
         }
-        catch (OperationCanceledException)
-        {
-            // Fall back to the human's coordinate below.
-        }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             MainFile.Logger.Warn($"[MapVote] AI map decision failed: {ex.Message}");
         }
-        finally
-        {
-            MapCoord? fallback;
-            lock (Gate)
-            {
-                fallback = _fallback;
-                _fallback = null;
-            }
 
-            coord ??= fallback;
-            try
-            {
-                // Run state and the network action should be touched from the main thread.
-                MainThread.Run(() => CastVote(aiPlayer, source, generation, coord, reason));
-            }
-            catch (Exception ex)
-            {
-                MainFile.Logger.Warn($"[MapVote] AI vote dispatch failed: {ex.Message}");
-            }
-
-            Interlocked.Exchange(ref _busy, 0);
-        }
+        MainThread.Post(() => CastVote(synchronizer, request, choice, reason));
     }
 
-    private static void ResetState()
+    private static void CastVote(MapSelectionSynchronizer synchronizer, RequestState request, MapCoord? choice, string reason)
     {
-        lock (Gate)
-            _fallback = null;
-        Interlocked.Exchange(ref _busy, 0);
-    }
-
-    private static void CastVote(
-        Player aiPlayer,
-        MapLocation source,
-        int generation,
-        MapCoord? coord,
-        string reason)
-    {
-        if (!coord.HasValue)
+        if (!Requests.TryGetValue(synchronizer, out var active) || !ReferenceEquals(active, request))
             return;
 
+        bool enqueued = false;
         try
         {
-            var runState = RunManager.Instance?.DebugOnlyGetState();
-            var synchronizer = RunManager.Instance?.MapSelectionSynchronizer;
-            if (runState == null || synchronizer == null)
+            var run = RunManager.Instance;
+            var state = run?.DebugOnlyGetState();
+            if (state == null || run!.MapSelectionSynchronizer != synchronizer
+                || synchronizer.MapGenerationCount != request.Generation || state.MapLocation != request.Source)
                 return;
 
-            // The map moved on (or regenerated) while the LLM was thinking: discard a stale vote.
-            if (synchronizer.MapGenerationCount != generation || !runState.MapLocation.Equals(source))
+            var player = state.GetPlayer(request.PlayerId);
+            if (player == null || synchronizer.GetVote(player)?.mapGenerationCount == request.Generation)
                 return;
 
-            // Same staleness guard as Request: the reference captured when the decision started may
-            // already belong to a previous run if the player saved and loaded meanwhile.
-            var liveAi = runState.GetPlayer(aiPlayer.NetId);
-            if (liveAi == null)
-                return;
-            aiPlayer = liveAi;
-
-            var existing = synchronizer.GetVote(aiPlayer);
-            if (existing.HasValue && existing.Value.mapGenerationCount == generation)
-                return;
-
-            // Last-line guard: only vote a node the map screen would actually enable. A stale or
-            // hallucinated coordinate otherwise gets accepted by the synchronizer and drags the whole
-            // party past the act-start Ancient room.
-            var travelable = ContextBuilder.GetTravelableMapPoints(aiPlayer);
-            if (!travelable.Any(point => point.coord.Equals(coord.Value)))
+            var points = ContextBuilder.GetTravelableMapPoints(state);
+            if (points.Count == 0) return;
+            var destination = points.FirstOrDefault(p => p.coord == choice);
+            if (destination == null)
             {
-                MainFile.Logger.Warn(
-                    $"[MapVote] AI vote ({coord.Value.col},{coord.Value.row}) is not travelable " +
-                    $"(allowed: {string.Join(",", travelable.Select(p => $"({p.coord.col},{p.coord.row})"))}); vote dropped.");
-                return;
+                destination = points.FirstOrDefault(p => p.coord == request.HumanVote) ?? points[0];
+                reason = "使用当前可达的备选节点";
             }
 
-            synchronizer.PlayerVotedForMapCoord(aiPlayer, source, new MapVote
-            {
-                mapGenerationCount = generation,
-                coord = coord.Value
-            });
-
-            var coordText = $"({coord.Value.col},{coord.Value.row})";
-            MainFile.Logger.Info($"[MapVote] AI voted {coordText} reason={reason}");
-
-            var manager = AiTeammateManager.Instance;
-            if (manager.AiLog != null)
-                manager.AiLog.LogEvent("地图投票", $"{coordText} | 独立决策 | {reason}");
+            var vote = new MapVote { coord = destination.coord, mapGenerationCount = request.Generation };
+            run.ActionQueueSynchronizer.RequestEnqueue(new VoteForMapCoordAction(player, request.Source, vote));
+            enqueued = true;
+            MainFile.Logger.Info($"[MapVote] AI voted {destination.coord} reason={reason}");
+            AiTeammateManager.Instance.AiLog?.LogEvent("地图投票", $"{destination.coord} | {reason}");
         }
         catch (Exception ex)
         {
             MainFile.Logger.Warn($"[MapVote] AI vote failed: {ex.Message}");
+        }
+        finally
+        {
+            if (!enqueued) Requests.Remove(synchronizer);
         }
     }
 }

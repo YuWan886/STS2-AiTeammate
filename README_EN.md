@@ -135,6 +135,7 @@ This mod **collects no statistics at all** — no telemetry, no background uploa
 
 ## Mod Integration
 
+- **STS2_Things** (optional) supports both Journey boss routes and the Ascension double-boss transition. In the mines, rune loom, clam claw and plinko events, the AI takes the built-in option that resolves without minigame input. At the bronze cauldron it shares the loot during solo climbs and follows the human vote in multiplayer.
 - [**RitsuLib**](https://github.com/BAKAOLC/STS2-RitsuLib): **required**, provides the settings page and toasts.
 - [**HextechRunes**](https://www.bilibili.com/video/BV1AE9xByEuM/): optional soft compatibility; when detected the AI handles Hextech rune picks, forge/relic choices and act-selection confirmations itself (and answers the selection screen during solo climbs), otherwise it skips them.
 - **dsh (DeepSeek Harness) + `dsh-sts2`**: optional, lets an external agent take over the game.
