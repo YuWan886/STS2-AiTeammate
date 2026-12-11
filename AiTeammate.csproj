@@ -4,7 +4,7 @@
         <TargetFramework>net9.0</TargetFramework>
         <ImplicitUsings>true</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>2.5.0</Version>
+        <Version>2.5.1</Version>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <!--
           The game loads AiTeammate.dll at the mod root (the loader). This project produces the
@@ -43,6 +43,10 @@
          a roundIndex argument. -->
     <PropertyGroup Condition="'$(EffectiveVariantTarget)' != '' and $([System.Version]::Parse('$(EffectiveVariantTarget)')) >= $([System.Version]::Parse('0.114.0'))">
         <DefineConstants>$(DefineConstants);STS2_API_0_114_OR_LATER</DefineConstants>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(EffectiveVariantTarget)' != '' and $([System.Version]::Parse('$(EffectiveVariantTarget)')) >= $([System.Version]::Parse('0.115.0'))">
+        <DefineConstants>$(DefineConstants);STS2_API_0_115_OR_LATER</DefineConstants>
     </PropertyGroup>
 
     <ItemGroup Condition="Exists('$(Sts2DataDir)')">

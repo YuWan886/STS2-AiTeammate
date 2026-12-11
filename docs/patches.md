@@ -61,6 +61,7 @@ loader 侧另有 `HarmonyPatchAllTypeLoadGuard`（把 `PatchAll` 的 `TypeLoadEx
 | `OfferForRoomEndPatch` | `RewardsCmd.OfferForRoomEnd` | 为 AI 触发房间结束奖励流程（内部 `WithRewardsFromRoom` 可能因 AI 的 PlayerOdds 未初始化抛 NRE，实际奖励由 `RewardsSetOfferPatch` 接手）。 |
 | `RewardsSetOfferPatch` | `RewardsSet.Offer` | 拦截 AI 的奖励领取（原版会在 `IsMe` 处提前返回）。**客户端不领**：房主独占整条奖励流程（含 LLM 选择）再同步 AI 状态，两边各问一次 LLM 正是早期 desync 的根源。卡牌入库后补调 `CardPile.InvokeCardAddFinished()`，因为被抑制的奖励界面没有桌面节点，而顶栏牌数监听该事件。 |
 | `MerchantRoomPatch` | `MerchantRoom.EnterInternal` | 商店：solo 走房间自己的本地库存（保持 UI 同步）；多人只有房主购买（库存每 peer 独立 roll，购买会改 AI 的金币/牌组/遗物），客户端等状态快照。 |
+| `MerchantExitCompat` | `MerchantSynchronizer.WaitForAllPlayersLeaving`（0.115+） | 房主完成 AI 购物并广播状态后才提交 AI 的地图票。离店时各端给 AI 席位登记离开，真人席位由游戏处理。 |
 | `MapScreenPatch` | `NMapScreen._Ready` | 多人：地图打开 1.5s 后让 AI 投自己的票（以前是点节点，等于用房主的票）。solo：转 `SoloMapNavigator`。 |
 | `MapScreenOpenPatch` | `NMapScreen.Open` | solo：每间房之后地图都会重开，每次重开都要重新选路线。 |
 | `RestSiteBeginPatch` | `RestSiteSynchronizer.BeginRestSite` | 休息处：为 AI 拿选项并决策（solo 走 `SoloRoomAutomation.HandleRestSite`）。 |

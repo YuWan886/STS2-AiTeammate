@@ -44,11 +44,9 @@ internal static class AiMapVoter
                 return;
             }
 
-            var points = ContextBuilder.GetTravelableMapPoints(state);
-            if (points.Count == 0) return;
             var request = new RequestState(player.NetId, source, generation) { HumanVote = fallback };
             Requests.AddOrUpdate(synchronizer, request);
-            _ = VoteAsync(player, synchronizer, request, points);
+            _ = VoteAsync(player, synchronizer, request);
         }
         catch (Exception ex)
         {
@@ -56,19 +54,29 @@ internal static class AiMapVoter
         }
     }
 
-    private static async Task VoteAsync(Player player, MapSelectionSynchronizer synchronizer,
-        RequestState request, IReadOnlyList<MapPoint> points)
+    private static async Task VoteAsync(Player player, MapSelectionSynchronizer synchronizer, RequestState request)
     {
         MapCoord? choice = null;
         string reason = "";
         try
         {
+            // In 0.115 the last map vote starts merchant exit on every peer. Finish the host's
+            // purchases and send the AI snapshot before this vote can trigger travel.
+            var shopping = MerchantExitCompat.PendingShopping(player.RunState.CurrentRoom);
+            if (!shopping.IsCompletedSuccessfully)
+            {
+                await shopping;
+                if (RunManager.Instance.MapSelectionSynchronizer != synchronizer
+                    || synchronizer.MapGenerationCount != request.Generation || player.RunState.MapLocation != request.Source)
+                    return;
+            }
+            var points = ContextBuilder.GetTravelableMapPoints(player);
             if (points.Count == 1)
             {
                 choice = points[0].coord;
                 reason = "唯一可达节点";
             }
-            else
+            else if (points.Count > 1)
             {
                 using var cts = new CancellationTokenSource(DecisionService.OutOfCombatTimeoutMs);
                 var descriptions = points.Select(ContextBuilder.DescribeMapPoint).ToList();

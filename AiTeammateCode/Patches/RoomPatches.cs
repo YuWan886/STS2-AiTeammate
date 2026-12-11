@@ -305,7 +305,7 @@ public static class RewardsSetOfferPatch
 public static class MerchantRoomPatch
 {
     [HarmonyPostfix]
-    public static void AfterEnter()
+    public static void AfterEnter(MerchantRoom __instance)
     {
         var manager = AiTeammateManager.Instance;
         if (!manager.IsInitialized || manager.AiPlayer == null) return;
@@ -327,7 +327,7 @@ public static class MerchantRoomPatch
             return;
         }
 
-        Compat.MainThread.Post(() => _ = RunShopAsync(manager, aiPlayer));
+        MerchantExitCompat.StartShopping(__instance, () => RunShopAsync(manager, aiPlayer));
     }
 
     private static async Task RunShopAsync(AiTeammateManager manager, Player aiPlayer)

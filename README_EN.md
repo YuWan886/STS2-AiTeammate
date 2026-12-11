@@ -29,6 +29,7 @@
 |---|---|
 | 0.111.1 | ✅ Compile/package verified (needs that game version) |
 | 0.114.0 | ✅ Compile/package verified (needs that game version) |
+| 0.115.0 Beta | ✅ Build, packaging, and AI teammate shop exit synchronization verified |
 
 The mod ships as a **multi-version bundle**: `AiTeammate.dll` is the loader, the real logic lives in `lib/<game version>/AiTeammate.Content.dll`, and the loader automatically picks the variant matching the running game.
 

@@ -20,6 +20,9 @@
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/build-variants.ps1 -ApiRoot F:\sts2-mod\sts2-versions
+
+.EXAMPLE
+  .\tools\build-variants.ps1 -ApiRoot F:\sts2-mod\sts2-versions -Versions '0.111.1','0.114.0','0.115.0'
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ApiRoot,
@@ -102,7 +105,8 @@ try {
         Write-Host "Building content variant $($ver.Name) ..."
         # BuildProjectReferences=false: the loader was already built above (oldest snapshot);
         # PckPackerEnabled=false: the shared .pck is produced by the normal dev build, not here.
-        & dotnet build $contentProj -c $Configuration `
+        & dotnet build $contentProject -c $Configuration `
+            "/p:ModsPath=$ModsPath/" `
             "/p:Sts2DataDir=$verDataDir" `
             "/p:VariantTarget=$($ver.Name)" `
             "/p:BuildProjectReferences=false" `
